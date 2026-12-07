@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reporte diario</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2933; --muted: #6b7785; --line: #dde2e8;
+    --card: #f5f7fa; --accent: #2b6cb0; --accent-fg: #fff; --ok: #2f855a;
+  }
+  body.dark {
+    --bg: #1e1f22; --fg: #e4e6eb; --muted: #9aa3ad; --line: #3a3d42;
+    --card: #2a2c30; --accent: #63a4ff; --accent-fg: #0d1117; --ok: #68d391;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 920px; padding: 12px 16px; font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+  button, input[type=date] {
+    font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 10px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+  input[type=date] { padding: 4px 6px; }
+  /* Fecha, flechas, Hoy y recargar siempre en una sola fila */
+  .datebar { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .datebar > * { flex: 0 0 auto; width: auto !important; margin: 0 !important; }
+  .datebar input[type=date] { min-width: 150px; }
+  label.chk { display: inline-flex; gap: 4px; align-items: center; margin-right: 10px; cursor: pointer; user-select: none; }
+  .summary { color: var(--muted); font-size: 13px; margin: 4px 0 10px; }
+  .status { color: var(--ok); font-size: 13px; min-height: 1.2em; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+  .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
+  .tabs button.on { border-bottom-color: var(--accent); color: var(--fg); font-weight: 600; }
+  #preview { padding: 4px 2px; }
+  #preview h2 { font-size: 15px; margin: 14px 0 4px; }
+  #preview ul { margin: 2px 0; padding-left: 20px; }
+  #preview li { margin: 2px 0; }
+  #preview .note { color: var(--muted); border-left: 3px solid var(--line); padding-left: 8px; margin: 2px 0 4px; white-space: pre-wrap; font-size: 13px; }
+  #preview .time { color: var(--muted); font-size: 12px; }
+  textarea { width: 100%; min-height: 60vh; font: 12.5px/1.5 ui-monospace, monospace; color: var(--fg); background: var(--card);
+             border: 1px solid var(--line); border-radius: 6px; padding: 8px; resize: vertical; tab-size: 4; }
+  .empty { color: var(--muted); padding: 20px 0; text-align: center; }
+  .error { color: #e53e3e; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+  <div class="datebar">
+    <button id="prev" data-i18n-title="prevDay">◀</button>
+    <input type="date" id="date">
+    <button id="next" data-i18n-title="nextDay">▶</button>
+    <button id="today" data-i18n="today"></button>
+    <button id="reload" data-i18n-title="reload">⟳</button>
+  </div>
+  <div class="row">
+    <label class="chk" data-i18n-title="onlyDoneHint"><input type="checkbox" id="onlyDone" checked> <span data-i18n="onlyDone"></span></label>
+    <label class="chk"><input type="checkbox" id="notes" checked> <span data-i18n="notes"></span></label>
+    <label class="chk"><input type="checkbox" id="group"> <span data-i18n="group"></span></label>
+    <label class="chk"><input type="checkbox" id="time"> <span data-i18n="time"></span></label>
+  </div>
+  <div class="row">
+    <button class="primary" id="copyRich" data-i18n="copyRich" data-i18n-title="copyRichHint"></button>
+    <button id="copyMd" data-i18n="copyMd" data-i18n-title="copyMdHint"></button>
+    <button id="download" data-i18n="download"></button>
+  </div>
+  <div class="status" id="status"></div>
+  <div class="summary" id="summary"></div>
+  <div class="tabs">
+    <button class="on" data-tab="preview" data-i18n="tabPreview"></button>
+    <button data-tab="md" data-i18n="tabMd"></button>
+  </div>
+  <div id="preview"></div>
+  <textarea id="md" hidden spellcheck="false"></textarea>
+
+<script>
+// CORE-START
+// Lógica pura, sin DOM: tests/core.test.mjs la extrae y la prueba.
+const pad = (n) => String(n).padStart(2, '0');
+function dayStr(ms, offsetMs) {
+  const d = new Date(ms - (offsetMs || 0));
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function timeOn(task, day) {
+  const v = task.timeSpentOnDay && task.timeSpentOnDay[day];
+  if (typeof v === 'number') return Math.max(0, v);
+  if (Array.isArray(v)) return v.reduce((a, r) => a + Math.max(0, (r.e || 0) - (r.s || 0)), 0);
+  return 0;
+}
+
+function matches(task, day, onlyDone, offsetMs) {
+  const doneMs = task.isDone ? (task.doneOn || task.updated || task.modified) : null;
+  const doneThatDay = !!doneMs && dayStr(doneMs, offsetMs) === day;
+  if (onlyDone) return doneThatDay;
+  return doneThatDay || timeOn(task, day) > 0 || task.dueDay === day;
+}
+
+function fmtDuration(ms) {
+  const mins = Math.floor(ms / 60000);
+  const h = Math.floor(mins / 60), m = mins % 60;
+  if (!h) return `${m}m`;
+  return m ? `${h}h ${pad(m)}m` : `${h}h`;
+}
+
+const cleanNotes = (t) => (t.notes || '').trim();
+
+const STRINGS = {
+  es: {
+    report: 'Reporte', totalTime: 'Tiempo total', inbox: 'Bandeja de entrada', noProject: 'Sin proyecto',
+    prevDay: 'Día anterior', nextDay: 'Día siguiente', today: 'Hoy', reload: 'Volver a leer las tareas',
+    onlyDone: 'Solo terminadas', onlyDoneHint: 'Desmarcado: incluye también lo trabajado o planificado ese día',
+    notes: 'Notas', group: 'Por proyecto', time: 'Tiempo',
+    copyRich: 'Copiar con formato', copyRichHint: 'Para pegar en Word, Google Docs, Teams, correo… conserva viñetas y niveles',
+    copyMd: 'Copiar Markdown', copyMdHint: 'Texto Markdown con tabulaciones', download: 'Descargar .md',
+    tabPreview: 'Vista', tabMd: 'Markdown (editable)',
+    summary: (m, s) => `${m} tareas · ${s} subtareas`, tracked: (t) => `${t} registradas`,
+    empty: 'No hay tareas para este día con los filtros actuales.', loadError: 'No se pudieron leer las tareas: ',
+    copiedRich: 'Copiado con formato ✓', copiedMd: 'Markdown copiado ✓', copyError: 'No se pudo copiar. Usa la pestaña Markdown y Ctrl+C.',
+    downloaded: 'Descargado ✓', saved: 'Guardado ✓', downloadStarted: 'Descarga iniciada ✓',
+    downloadError: 'No se pudo descargar. Usa «Copiar Markdown» y pégalo en un archivo.', updated: 'Actualizado ✓',
+    fileName: 'reporte',
+  },
+  en: {
+    report: 'Report', totalTime: 'Total time', inbox: 'Inbox', noProject: 'No project',
+    prevDay: 'Previous day', nextDay: 'Next day', today: 'Today', reload: 'Reload tasks',
+    onlyDone: 'Done only', onlyDoneHint: 'Unchecked: also include tasks worked on or planned for that day',
+    notes: 'Notes', group: 'By project', time: 'Time',
+    copyRich: 'Copy formatted', copyRichHint: 'Paste into Word, Google Docs, Teams, email… keeps bullets and levels',
+    copyMd: 'Copy Markdown', copyMdHint: 'Markdown text with tab indentation', download: 'Download .md',
+    tabPreview: 'Preview', tabMd: 'Markdown (editable)',
+    summary: (m, s) => `${m} tasks · ${s} subtasks`, tracked: (t) => `${t} tracked`,
+    empty: 'No tasks for this day with the current filters.', loadError: 'Could not read tasks: ',
+    copiedRich: 'Copied with formatting ✓', copiedMd: 'Markdown copied ✓', copyError: 'Could not copy. Use the Markdown tab and Ctrl+C.',
+    downloaded: 'Downloaded ✓', saved: 'Saved ✓', downloadStarted: 'Download started ✓',
+    downloadError: 'Could not download. Use “Copy Markdown” and paste it into a file.', updated: 'Updated ✓',
+    fileName: 'report',
+  },
+};
+const pickLang = (code) => (String(code || '').toLowerCase().startsWith('es') ? 'es' : 'en');
+const tr = (opts) => STRINGS[opts.lang] || STRINGS.es;
+
+/** Devuelve [{name, items:[{task, subs, ms}]}] */
+function buildModel(tasks, projects, opts) {
+  const byId = new Map();
+  for (const t of tasks) if (t && t.id && !byId.has(t.id)) byId.set(t.id, t);
+  const projName = new Map((projects || []).map((p) => [p.id, p.title]));
+  const seen = new Set();
+  const items = [];
+  for (const t of byId.values()) {
+    const root = (t.parentId && byId.get(t.parentId)) || t;
+    if (seen.has(root.id)) continue;
+    seen.add(root.id);
+    const subs = (root.subTaskIds || []).map((id) => byId.get(id))
+      .filter((s) => s && matches(s, opts.day, opts.onlyDone, opts.offsetMs));
+    if (!subs.length && !matches(root, opts.day, opts.onlyDone, opts.offsetMs)) continue;
+    // SP suma el tiempo de las subtareas en el padre; si no lo hizo, lo sumamos aquí.
+    const ms = timeOn(root, opts.day) || subs.reduce((acc, s) => acc + timeOn(s, opts.day), 0);
+    items.push({ task: root, subs, ms });
+  }
+  items.sort((a, b) => (a.task.created || 0) - (b.task.created || 0));
+
+  if (!opts.group) return [{ name: '', items }];
+  const groups = new Map();
+  for (const it of items) {
+    const pid = it.task.projectId;
+    const name = projName.get(pid) || (pid === 'INBOX_PROJECT' ? tr(opts).inbox : tr(opts).noProject);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(it);
+  }
+  return [...groups].map(([name, items]) => ({ name, items }));
+}
+
+function summarize(model) {
+  let main = 0, subs = 0, ms = 0;
+  for (const g of model) for (const it of g.items) { main++; subs += it.subs.length; ms += it.ms; }
+  return { main, subs, ms };
+}
+
+function titleDate(day, lang) {
+  if (lang === 'en') return day;
+  const [y, m, d] = day.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function toMarkdown(model, opts) {
+  const out = [`# ${tr(opts).report} ${titleDate(opts.day, opts.lang)}`, ''];
+  const task = (t, depth, ms) => {
+    const ind = '\t'.repeat(depth);
+    const time = opts.time && ms >= 60000 ? ` (${fmtDuration(ms)})` : '';
+    out.push(`${ind}- ${t.title.trim()}${time}`);
+    if (opts.notes && cleanNotes(t)) {
+      for (const l of cleanNotes(t).split('\n')) out.push(`${ind}\t>${l.trimEnd() ? ' ' + l.trimEnd() : ''}`);
+    }
+  };
+  for (const g of model) {
+    if (opts.group) out.push(`## ${g.name}`, '');
+    for (const it of g.items) {
+      task(it.task, 0, it.ms);
+      for (const s of it.subs) task(s, 1, timeOn(s, opts.day));
+    }
+    if (opts.group) out.push('');
+  }
+  const { ms } = summarize(model);
+  if (opts.time && ms > 0) out.push('', `**${tr(opts).totalTime}:** ${fmtDuration(ms)}`);
+  return out.join('\n').replace(/\n+$/, '') + '\n';
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/** HTML con listas anidadas reales: así Word/Docs/Teams conservan los niveles al pegar. */
+function toHtml(model, opts) {
+  const li = (t, ms, inner) => {
+    const time = opts.time && ms >= 60000 ? ` <span class="time" style="color:#6b7785">(${fmtDuration(ms)})</span>` : '';
+    const note = opts.notes && cleanNotes(t)
+      ? `<div class="note" style="color:#6b7785;font-style:italic">${esc(cleanNotes(t)).replace(/\n/g, '<br>')}</div>` : '';
+    return `<li>${esc(t.title.trim())}${time}${note}${inner}</li>`;
+  };
+  let html = `<h1 style="font-size:18px">${tr(opts).report} ${titleDate(opts.day, opts.lang)}</h1>`;
+  for (const g of model) {
+    if (opts.group) html += `<h2>${esc(g.name)}</h2>`;
+    html += '<ul>' + g.items.map((it) => {
+      const subs = it.subs.length ? '<ul>' + it.subs.map((s) => li(s, timeOn(s, opts.day), '')).join('') + '</ul>' : '';
+      return li(it.task, it.ms, subs);
+    }).join('') + '</ul>';
+  }
+  const { ms } = summarize(model);
+  if (opts.time && ms > 0) html += `<p><b>${tr(opts).totalTime}:</b> ${fmtDuration(ms)}</p>`;
+  return html;
+}
+// CORE-END
+
+/* ------------------------------------------------------------ UI */
+const $ = (id) => document.getElementById(id);
+const state = { tasks: [], projects: [], offsetMs: 0, model: [], edited: false, lang: 'es' };
+const T = () => STRINGS[state.lang];
+const PREFS_KEY = 'prefs';
+
+function opts() {
+  return {
+    day: $('date').value, onlyDone: $('onlyDone').checked, notes: $('notes').checked,
+    group: $('group').checked, time: $('time').checked, offsetMs: state.offsetMs, lang: state.lang,
+  };
+}
+
+function status(msg, isError) {
+  const el = $('status');
+  el.textContent = msg;
+  el.className = isError ? 'status error' : 'status';
+  clearTimeout(status.t);
+  if (msg && !isError) status.t = setTimeout(() => (el.textContent = ''), 3000);
+}
+
+function render() {
+  const o = opts();
+  state.model = buildModel(state.tasks, state.projects, o);
+  const s = summarize(state.model);
+  $('summary').textContent = T().summary(s.main, s.subs) + (s.ms ? ` · ${T().tracked(fmtDuration(s.ms))}` : '');
+  $('preview').innerHTML = s.main ? toHtml(state.model, o).replace(/^<h1[^>]*>.*?<\/h1>/, '')
+    : `<div class="empty">${esc(T().empty)}</div>`;
+  $('md').value = toMarkdown(state.model, o);
+  state.edited = false;
+}
+
+async function load() {
+  try {
+    const [active, archived, projects, dayCtx] = await Promise.all([
+      PluginAPI.getTasks(),
+      PluginAPI.getArchivedTasks().catch(() => []),
+      PluginAPI.getAllProjects().catch(() => []),
+      PluginAPI.getDayContext ? PluginAPI.getDayContext().catch(() => null) : null,
+    ]);
+    state.tasks = [...(active || []), ...(archived || [])];
+    state.projects = projects || [];
+    state.offsetMs = (dayCtx && dayCtx.startOfNextDayDiffMs) || 0;
+    if (!$('date').value) $('date').value = (dayCtx && dayCtx.todayStr) || dayStr(Date.now(), state.offsetMs);
+    render();
+  } catch (e) {
+    $('preview').innerHTML = `<div class="error">${esc(T().loadError)}${esc(e && e.message || e)}</div>`;
+  }
+}
+
+async function copy(kind) {
+  const md = $('md').value;
+  // Si editaste el Markdown a mano, "con formato" usa la vista generada (sin tus ediciones).
+  const html = toHtml(state.model, opts());
+  try {
+    if (kind === 'rich' && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([md], { type: 'text/plain' }),
+      })]);
+    } else if (navigator.clipboard && navigator.clipboard.writeText && kind === 'md') {
+      await navigator.clipboard.writeText(md);
+    } else {
+      throw new Error('sin API de portapapeles');
+    }
+  } catch (_) {
+    if (!legacyCopy(kind, md, html)) return status(T().copyError, true);
+  }
+  status(kind === 'rich' ? T().copiedRich : T().copiedMd);
+}
+
+// Plan B: execCommand('copy') funciona dentro de iframes aunque navigator.clipboard esté bloqueado.
+function legacyCopy(kind, md, html) {
+  const onCopy = (e) => {
+    e.clipboardData.setData('text/plain', md);
+    if (kind === 'rich') e.clipboardData.setData('text/html', html);
+    e.preventDefault();
+  };
+  document.addEventListener('copy', onCopy);
+  try { return document.execCommand('copy'); } catch (_) { return false; }
+  finally { document.removeEventListener('copy', onCopy); }
+}
+
+// downloadFile no existe dentro del iframe en todas las versiones de SP:
+// se prueban varias vías, de la mejor a la más básica.
+async function download(name, text) {
+  if (typeof PluginAPI.downloadFile === 'function') {
+    try { await PluginAPI.downloadFile(name, text); return status(T().downloaded); } catch (_) {}
+  }
+  if (typeof window.showSaveFilePicker === 'function') {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: name,
+        types: [{ description: 'Markdown', accept: { 'text/markdown': ['.md'] } }],
+      });
+      const w = await handle.createWritable();
+      await w.write(text);
+      await w.close();
+      return status(T().saved);
+    } catch (e) {
+      if (e && e.name === 'AbortError') return; // canceló el diálogo
+    }
+  }
+  try {
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    status(T().downloadStarted);
+  } catch (e) {
+    status(T().downloadError, true);
+  }
+}
+
+async function savePrefs() {
+  const { onlyDone, notes, group, time } = opts();
+  try { await PluginAPI.persistDataSynced(JSON.stringify({ onlyDone, notes, group, time }), PREFS_KEY); } catch (_) {}
+}
+
+async function loadPrefs() {
+  try {
+    const p = JSON.parse((await PluginAPI.loadSyncedData(PREFS_KEY)) || '{}');
+    for (const k of ['onlyDone', 'notes', 'group', 'time']) if (typeof p[k] === 'boolean') $(k).checked = p[k];
+  } catch (_) {}
+}
+
+function shiftDay(n) {
+  const [y, m, d] = $('date').value.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + n);
+  $('date').value = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+  render();
+}
+
+function applyLang(code) {
+  state.lang = pickLang(code);
+  document.documentElement.lang = state.lang;
+  for (const el of document.querySelectorAll('[data-i18n]')) el.textContent = T()[el.dataset.i18n];
+  for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = T()[el.dataset.i18nTitle];
+}
+
+async function detectLang() {
+  let code = PluginAPI.cfg && PluginAPI.cfg.lang;
+  if (!code && typeof PluginAPI.getCurrentLanguage === 'function') {
+    try { code = await PluginAPI.getCurrentLanguage(); } catch (_) {}
+  }
+  applyLang(code || navigator.language);
+}
+
+function wire() {
+  if (PluginAPI.cfg && PluginAPI.cfg.theme === 'dark') document.body.classList.add('dark');
+  $('prev').onclick = () => shiftDay(-1);
+  $('next').onclick = () => shiftDay(1);
+  $('today').onclick = () => { $('date').value = ''; load(); };
+  $('reload').onclick = () => load().then(() => status(T().updated));
+  $('date').onchange = render;
+  for (const id of ['onlyDone', 'notes', 'group', 'time']) $(id).onchange = () => { render(); savePrefs(); };
+  $('copyRich').onclick = () => copy('rich');
+  $('copyMd').onclick = () => copy('md');
+  $('download').onclick = () => download(`${T().fileName}_${$('date').value}.md`, $('md').value);
+  $('md').oninput = () => (state.edited = true);
+  for (const b of document.querySelectorAll('.tabs button')) {
+    b.onclick = () => {
+      for (const x of document.querySelectorAll('.tabs button')) x.classList.toggle('on', x === b);
+      $('preview').hidden = b.dataset.tab !== 'preview';
+      $('md').hidden = b.dataset.tab !== 'md';
+    };
+  }
+  // Refrescar solo cuando cambian las tareas (con espera para no recalcular en cada tecla).
+  let t;
+  const refresh = () => { if (state.edited) return; clearTimeout(t); t = setTimeout(load, 800); };
+  try {
+    PluginAPI.registerHook(PluginAPI.Hooks.ANY_TASK_UPDATE, refresh);
+    PluginAPI.registerHook(PluginAPI.Hooks.FINISH_DAY, refresh);
+    PluginAPI.registerHook(PluginAPI.Hooks.LANGUAGE_CHANGE, (p) => { applyLang(p && (p.code || p.newLanguage)); render(); });
+  } catch (_) {}
+}
+
+(function waitForApi() {
+  if (typeof PluginAPI === 'undefined') return setTimeout(waitForApi, 100);
+  applyLang(navigator.language);
+  wire();
+  detectLang().then(loadPrefs).then(load);
+})();
+</script>
+</body>
+</html>

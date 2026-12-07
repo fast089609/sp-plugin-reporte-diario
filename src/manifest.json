@@ -1,0 +1,32 @@
+{
+  "name": "Daily Report / Reporte diario",
+  "id": "reporte-diario",
+  "manifestVersion": 1,
+  "version": "1.3.0",
+  "minSupVersion": "20.3.0",
+  "description": "Builds your daily report from the tasks and subtasks you finished that day (notes and time tracked included), full screen from the Today/project header. Copy it keeping the structure: formatted for Word, Docs, Teams or email, or as Markdown. English and Spanish.",
+  "author": "fast089609",
+  "homepage": "https://github.com/fast089609/sp-plugin-reporte-diario",
+  "hooks": [
+    "workContextChange",
+    "anyTaskUpdate",
+    "finishDay"
+  ],
+  "permissions": [
+    "getTasks",
+    "getArchivedTasks",
+    "getAllProjects",
+    "downloadFile",
+    "registerHook",
+    "persistDataSynced",
+    "loadSyncedData"
+  ],
+  "dataSharing": [],
+  "iFrame": true,
+  "sidePanel": false,
+  "type": "standard",
+  "assets": [],
+  "icon": "icon.svg",
+  "isSkipMenuEntry": true,
+  "uiKit": false
+}
