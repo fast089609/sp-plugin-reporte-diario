@@ -20,10 +20,18 @@
     }
   }
 
+  // SP's language (getCurrentLanguage is synchronous on the host side); cfg.lang is { code }.
+  function appLang() {
+    try {
+      const code = typeof PluginAPI.getCurrentLanguage === 'function' ? PluginAPI.getCurrentLanguage() : null;
+      if (typeof code === 'string' && code) return code;
+    } catch (_) {}
+    const cfgLang = PluginAPI.cfg && PluginAPI.cfg.lang;
+    return (cfgLang && (cfgLang.code || (typeof cfgLang === 'string' && cfgLang))) || navigator.language || '';
+  }
+
   PluginAPI.registerWorkContextHeaderButton({
-    label: String((PluginAPI.cfg && PluginAPI.cfg.lang) || navigator.language || '').toLowerCase().startsWith('es')
-      ? 'Reporte diario'
-      : 'Daily report',
+    label: String(appLang()).toLowerCase().startsWith('es') ? 'Reporte diario' : 'Daily report',
     icon: 'checklist',
     showFor: ['PROJECT', 'TODAY'],
     onClick: (ctx) => {

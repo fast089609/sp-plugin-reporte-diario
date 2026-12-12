@@ -373,7 +373,8 @@ function applyLang(code) {
 }
 
 async function detectLang() {
-  let code = PluginAPI.cfg && PluginAPI.cfg.lang;
+  const cfgLang = PluginAPI.cfg && PluginAPI.cfg.lang;
+  let code = cfgLang && (cfgLang.code || (typeof cfgLang === 'string' && cfgLang));
   if (!code && typeof PluginAPI.getCurrentLanguage === 'function') {
     try { code = await PluginAPI.getCurrentLanguage(); } catch (_) {}
   }
